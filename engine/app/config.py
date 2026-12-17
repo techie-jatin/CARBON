@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     spotify_client_secret: Optional[str] = None
     pot_provider_url: str = "http://127.0.0.1:4416"
     proxy_url: Optional[str] = None
+    cookies_b64: Optional[str] = None
+    cookies_txt: Optional[str] = None
 
     def ensure_dirs(self) -> None:
         """Create required temporary and persistent directories."""
