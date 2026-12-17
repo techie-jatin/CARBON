@@ -345,7 +345,7 @@ class DownloadManager:
                 "noplaylist": True,
                 "format": format_spec,
                 "outtmpl": str(job_dir / "%(id)s.%(ext)s"),
-                "js_runtimes": {"node": {}},
+                "js_runtimes": settings.js_runtimes_config(),
                 "remote_components": ["ejs:github"],
                 "retries": 4,
                 "fragment_retries": 5,

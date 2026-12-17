@@ -34,6 +34,7 @@ async def system_health() -> dict:
             "ffmpeg": settings.find_binary("ffmpeg") is not None,
             "ffprobe": settings.find_binary("ffprobe") is not None,
             "aria2c": settings.find_binary("aria2c") is not None,
+            "deno": settings.find_binary("deno") is not None,
             "node": settings.find_binary("node") is not None,
         },
         "active_workers": download_manager.active_worker_count(),

@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: carbon-media-engine
+    runtime: docker
+    rootDir: engine
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/system/health
+    autoDeploy: true
+    envVars:
+      - key: MEDIA_ENGINE_MAX_CONCURRENT_JOBS
+        value: "3"
+      - key: MEDIA_ENGINE_JOB_TTL_SECONDS
+        value: "600"
+      - key: MEDIA_ENGINE_MIN_FREE_DISK_BYTES
+        value: "268435456"

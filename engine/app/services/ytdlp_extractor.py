@@ -50,7 +50,7 @@ def _base_ydl_opts(cookie_file: Optional[Path] = None, extra: Optional[dict[str,
         "ignoreerrors": False,
         "socket_timeout": 20,
         "retries": 3,
-        "js_runtimes": {"node": {}},
+        "js_runtimes": settings.js_runtimes_config(),
         "remote_components": ["ejs:github"],
         "http_headers": {"User-Agent": _DESKTOP_CHROME_UA},
     }

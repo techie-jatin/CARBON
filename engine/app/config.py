@@ -35,11 +35,11 @@ class Settings(BaseSettings):
     vault_key_path: Path = Path(__file__).resolve().parent.parent / "data" / ".vault.key"
     history_db_path: Path = Path(__file__).resolve().parent.parent / "data" / "history.db"
 
-    job_ttl_seconds: int = 900  # 15 minutes
+    job_ttl_seconds: int = 600  # 10 minutes
     analyze_cache_ttl_seconds: int = 600  # 10 minutes
     max_concurrent_jobs: int = 4
     max_playlist_items: int = 50
-    min_free_disk_bytes: int = 2 * 1024 * 1024 * 1024  # 2 GiB
+    min_free_disk_bytes: int = 256 * 1024 * 1024  # 256 MiB (safe for cloud ephemeral disks)
 
     spotify_client_id: Optional[str] = None
     spotify_client_secret: Optional[str] = None
@@ -50,6 +50,15 @@ class Settings(BaseSettings):
         """Create required temporary and persistent directories."""
         self.temp_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    def js_runtimes_config(self) -> dict[str, dict]:
+        """Return installed JS runtime config for yt-dlp EJS (prefers Deno, falls back to Node)."""
+        runtimes: dict[str, dict] = {}
+        if self.find_binary("deno"):
+            runtimes["deno"] = {}
+        if self.find_binary("node"):
+            runtimes["node"] = {}
+        return runtimes or {"deno": {}, "node": {}}
 
     @staticmethod
     def find_binary(name: str) -> Optional[str]:

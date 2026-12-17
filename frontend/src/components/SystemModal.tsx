@@ -134,6 +134,19 @@ export function SystemModal({ open, onClose }: SystemModalProps) {
               >
                 Connect
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setEngineBase("");
+                  const def = getEngineBase();
+                  setEngineUrl(def);
+                  setStatusMsg(`Reset to default endpoint: ${def}`);
+                  await loadHealth();
+                }}
+                className="shrink-0 rounded-lg border border-[#1E1E1E] bg-black px-3 min-h-[44px] sm:min-h-[34px] text-xs text-[#888888] hover:text-white cursor-pointer"
+              >
+                Reset
+              </button>
             </div>
           </div>
 

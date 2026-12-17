@@ -155,7 +155,7 @@ def _search_ytmusic_sync(query: str, limit: int = 5) -> list[dict[str, Any]]:
         "quiet": True,
         "no_warnings": True,
         "extract_flat": True,
-        "js_runtimes": {"node": {}},
+        "js_runtimes": settings.js_runtimes_config(),
         "remote_components": ["ejs:github"],
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -168,7 +168,7 @@ def _extract_yt_audio_formats_sync(video_url: str) -> dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "js_runtimes": {"node": {}},
+        "js_runtimes": settings.js_runtimes_config(),
         "remote_components": ["ejs:github"],
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
