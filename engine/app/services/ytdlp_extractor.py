@@ -1,0 +1,373 @@
+"""In-process yt-dlp extractor with multi-client cascade, IG image/carousel fallback, and FB mobile UA fallback."""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import re
+import tempfile
+from pathlib import Path
+from typing import Any, Optional
+
+import httpx
+import yt_dlp
+
+from app.config import settings
+from app.models.schemas import (
+    CarouselItem,
+    FormatCategory,
+    FormatOption,
+    MediaKind,
+    MediaManifest,
+    Platform,
+)
+from app.services.cookie_vault import materialize_temp_cookies
+from app.services.format_normalizer import (
+    normalize_chapters,
+    normalize_formats,
+    normalize_subtitles,
+)
+from app.services.url_parser import ParsedURL
+
+_MOBILE_SAFARI_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+)
+_DESKTOP_CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+class ExtractionError(RuntimeError):
+    """Raised when media metadata cannot be extracted from a supported platform."""
+
+
+def _base_ydl_opts(cookie_file: Optional[Path] = None, extra: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "ignoreerrors": False,
+        "socket_timeout": 20,
+        "retries": 3,
+        "js_runtimes": {"node": {}},
+        "remote_components": ["ejs:github"],
+        "http_headers": {"User-Agent": _DESKTOP_CHROME_UA},
+    }
+    if settings.proxy_url:
+        opts["proxy"] = settings.proxy_url
+    if cookie_file and cookie_file.exists():
+        opts["cookiefile"] = str(cookie_file)
+    if extra:
+        opts.update(extra)
+    return opts
+
+
+def _extract_sync(url: str, opts: dict[str, Any]) -> dict[str, Any]:
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+        if not info:
+            raise ExtractionError("Extractor returned empty metadata.")
+        return ydl.sanitize_info(info)
+
+
+async def _instagram_embed_fallback(parsed: ParsedURL) -> Optional[MediaManifest]:
+    """Fallback parser for Instagram photo posts or carousels when yt-dlp rejects photo-only media."""
+    embed_url = f"{parsed.canonical_url.rstrip('/')}/embed/captioned/"
+    headers = {"User-Agent": _DESKTOP_CHROME_UA, "Accept-Language": "en-US,en;q=0.9"}
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=12.0, headers=headers) as client:
+        try:
+            resp = await client.get(embed_url)
+            if resp.status_code != 200:
+                resp = await client.get(parsed.canonical_url)
+        except httpx.HTTPError:
+            return None
+
+    body = resp.text
+    # Extract media URLs from Instagram embed markup
+    video_urls = re.findall(r'"video_url":"(https:[^"]+)"', body)
+    img_urls = re.findall(r'class="EmbeddedMediaImage"[^>]+src="([^"]+)"', body)
+    if not img_urls:
+        img_urls = re.findall(r'<meta\s+property="og:image"\s+content="([^"]+)"', body)
+
+    title_match = re.search(r'<meta\s+property="og:title"\s+content="([^"]+)"', body)
+    caption_match = re.search(r'class="Caption"[^>]*>.*?<br\s*/?>(.*?)</div>', body, re.DOTALL)
+    raw_title = (
+        html.unescape(title_match.group(1))
+        if title_match
+        else (re.sub(r"<[^>]+>", "", html.unescape(caption_match.group(1))).strip() if caption_match else "Instagram Post")
+    )
+    title = raw_title[:140] or "Instagram Post"
+
+    items: list[CarouselItem] = []
+    formats: list[FormatOption] = []
+    seen_urls: set[str] = set()
+
+    for vurl in video_urls:
+        clean_v = vurl.encode("utf-8").decode("unicode_escape").replace("\\/", "/")
+        if clean_v in seen_urls:
+            continue
+        seen_urls.add(clean_v)
+        idx = len(items) + 1
+        opt = FormatOption(
+            format_id=f"ig_direct_vid_{idx}",
+            category=FormatCategory.VIDEO_AUDIO,
+            label=f"Slide {idx} · Video (MP4)",
+            sublabel="MP4 · Direct Stream",
+            container="mp4",
+            direct_url=clean_v,
+            quality_rank=800 - idx,
+        )
+        items.append(
+            CarouselItem(
+                index=idx,
+                id=f"{parsed.media_id}_{idx}",
+                title=f"Video Slide {idx}",
+                kind="video",
+                url=clean_v,
+                formats=[opt],
+            )
+        )
+        if idx == 1:
+            formats.append(opt)
+
+    for iurl in img_urls:
+        clean_i = html.unescape(iurl).replace("\\/", "/")
+        if clean_i in seen_urls:
+            continue
+        seen_urls.add(clean_i)
+        idx = len(items) + 1
+        opt = FormatOption(
+            format_id=f"ig_direct_img_{idx}",
+            category=FormatCategory.ASSET,
+            label=f"Slide {idx} · Full-Res Image (JPG)",
+            sublabel="JPG · Original Resolution",
+            container="jpg",
+            direct_url=clean_i,
+            quality_rank=500 - idx,
+        )
+        items.append(
+            CarouselItem(
+                index=idx,
+                id=f"{parsed.media_id}_{idx}",
+                title=f"Photo Slide {idx}",
+                kind="image",
+                thumbnail_url=clean_i,
+                url=clean_i,
+                formats=[opt],
+            )
+        )
+        formats.append(opt)
+
+    if not items:
+        return None
+
+    kind = MediaKind.CAROUSEL if len(items) > 1 else parsed.kind
+    return MediaManifest(
+        canonical_url=parsed.canonical_url,
+        original_url=parsed.original_url,
+        platform=Platform.INSTAGRAM,
+        kind=kind,
+        media_id=parsed.media_id,
+        title=title,
+        thumbnail_url=items[0].thumbnail_url,
+        webpage_url=parsed.canonical_url,
+        recommended_format_id=formats[0].format_id if formats else None,
+        formats=formats,
+        items=items,
+        warnings=(
+            ["Extracted via Instagram embed parser. Add session cookies in Settings for private/restricted content."]
+            if not video_urls
+            else []
+        ),
+    )
+
+
+async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
+    """Extract media metadata and normalized formats for YouTube, Instagram, and Facebook."""
+    warnings: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="ext_ck_") as tmp_ck:
+        cookie_file = materialize_temp_cookies(Path(tmp_ck))
+        info: Optional[dict[str, Any]] = None
+        last_error: Optional[Exception] = None
+
+        # Determine client/attempt profiles per platform
+        attempts: list[dict[str, Any]] = []
+        if parsed.platform == Platform.YOUTUBE:
+            extra_flat = (
+                {"extract_flat": "in_playlist", "playlistend": settings.max_playlist_items}
+                if parsed.kind == MediaKind.PLAYLIST
+                else {"noplaylist": True}
+            )
+            attempts = [
+                {**extra_flat},
+                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["tv_embedded", "web_creator"]}}},
+                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["android_vr"]}}},
+                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["ios", "mweb"]}}},
+            ]
+        elif parsed.platform == Platform.FACEBOOK:
+            attempts = [
+                {},
+                {"http_headers": {"User-Agent": _MOBILE_SAFARI_UA}},
+            ]
+        elif parsed.platform == Platform.INSTAGRAM:
+            attempts = [
+                {"sleep_requests": 1.5},
+                {"http_headers": {"User-Agent": _MOBILE_SAFARI_UA}, "sleep_requests": 2.0},
+            ]
+        else:
+            attempts = [{}]
+
+        for extra_opts in attempts:
+            try:
+                opts = _base_ydl_opts(cookie_file=cookie_file, extra=extra_opts)
+                info = await asyncio.to_thread(_extract_sync, parsed.canonical_url, opts)
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                continue
+
+    # Instagram photo-post / mixed-carousel fallback
+    if info is None and parsed.platform == Platform.INSTAGRAM:
+        fallback_manifest = await _instagram_embed_fallback(parsed)
+        if fallback_manifest is not None:
+            return fallback_manifest
+
+    if info is None:
+        msg = str(last_error) if last_error else "Extraction failed."
+        if parsed.platform == Platform.INSTAGRAM and ("login" in msg.lower() or "404" in msg.lower() or "empty" in msg.lower()):
+            msg = (
+                "Instagram blocked anonymous extraction for this link. "
+                "Add a secondary account cookies.txt in Advanced -> Session Cookies to unlock it."
+            )
+        raise ExtractionError(msg)
+
+    # Handle Playlists & Carousels (entries present)
+    entries = info.get("entries")
+    if isinstance(entries, list) and entries:
+        items: list[CarouselItem] = []
+        is_yt_playlist = parsed.platform == Platform.YOUTUBE and parsed.kind == MediaKind.PLAYLIST
+        for idx, entry in enumerate(entries[: settings.max_playlist_items], start=1):
+            if not entry:
+                continue
+            entry_url = entry.get("webpage_url") or entry.get("url")
+            entry_formats: list[FormatOption] = []
+            if entry.get("formats"):
+                entry_formats, _ = normalize_formats(
+                    entry.get("formats") or [],
+                    duration_sec=entry.get("duration"),
+                    thumbnail_url=entry.get("thumbnail"),
+                )
+            elif entry.get("url") and str(entry.get("ext", "")).lower() in {"jpg", "jpeg", "png", "webp"}:
+                entry_formats = [
+                    FormatOption(
+                        format_id=f"slide_img_{idx}",
+                        category=FormatCategory.ASSET,
+                        label=f"Slide {idx} · Image",
+                        sublabel="JPG · Original",
+                        container=str(entry.get("ext") or "jpg").lower(),
+                        direct_url=entry.get("url"),
+                        quality_rank=500 - idx,
+                    )
+                ]
+            kind_str = "image" if (entry.get("vcodec") == "none" and not entry.get("acodec")) else "video"
+            items.append(
+                CarouselItem(
+                    index=idx,
+                    id=str(entry.get("id") or idx),
+                    title=str(entry.get("title") or f"Item {idx}"),
+                    kind=kind_str,
+                    duration_sec=entry.get("duration"),
+                    thumbnail_url=entry.get("thumbnail") or (entry.get("thumbnails") or [{}])[-1].get("url"),
+                    url=entry_url,
+                    formats=entry_formats,
+                )
+            )
+
+        # Provide batch preset formats for playlists / carousels
+        batch_formats = [
+            FormatOption(
+                format_id="batch_best_mp4",
+                category=FormatCategory.VIDEO_AUDIO,
+                label="Best Quality (MP4)",
+                sublabel="Highest available MP4 per item",
+                container="mp4",
+                is_adaptive_mux=True,
+                quality_rank=1000,
+            ),
+            FormatOption(
+                format_id="aud_mp3_320",
+                category=FormatCategory.AUDIO_ONLY,
+                label="MP3 · 320 kbps",
+                sublabel="All items extracted to 320k MP3",
+                container="mp3",
+                audio_bitrate_kbps=320,
+                requires_audio_transcode=True,
+                transcode_target="mp3",
+                quality_rank=950,
+            ),
+        ]
+        first_formats = items[0].formats if (items and items[0].formats) else batch_formats
+        return MediaManifest(
+            canonical_url=parsed.canonical_url,
+            original_url=parsed.original_url,
+            platform=parsed.platform,
+            kind=MediaKind.PLAYLIST if is_yt_playlist else MediaKind.CAROUSEL,
+            media_id=str(info.get("id") or parsed.media_id),
+            title=str(info.get("title") or f"{parsed.platform.value.title()} Collection"),
+            uploader=info.get("uploader") or info.get("channel"),
+            thumbnail_url=info.get("thumbnail") or (items[0].thumbnail_url if items else None),
+            webpage_url=info.get("webpage_url") or parsed.canonical_url,
+            recommended_format_id=first_formats[0].format_id if first_formats else "batch_best_mp4",
+            formats=first_formats if not is_yt_playlist else batch_formats,
+            items=items,
+            warnings=warnings,
+        )
+
+    # Single Video / Reel / Short / Post
+    duration = info.get("duration")
+    thumbnail = info.get("thumbnail")
+    raw_formats = info.get("formats") or []
+    # Some extractors place a single direct URL on top-level `url` without `formats`
+    if not raw_formats and info.get("url"):
+        raw_formats = [
+            {
+                "format_id": "direct_0",
+                "url": info["url"],
+                "ext": info.get("ext") or "mp4",
+                "vcodec": info.get("vcodec") or "h264",
+                "acodec": info.get("acodec") or "aac",
+                "width": info.get("width"),
+                "height": info.get("height"),
+                "fps": info.get("fps"),
+                "tbr": info.get("tbr"),
+            }
+        ]
+
+    formats, recommended_id = normalize_formats(
+        raw_formats,
+        duration_sec=duration,
+        thumbnail_url=thumbnail,
+    )
+    subtitles = normalize_subtitles(info)
+    chapters = normalize_chapters(info)
+
+    return MediaManifest(
+        canonical_url=parsed.canonical_url,
+        original_url=parsed.original_url,
+        platform=parsed.platform,
+        kind=parsed.kind,
+        media_id=str(info.get("id") or parsed.media_id),
+        title=str(info.get("title") or "Untitled Media"),
+        uploader=info.get("uploader") or info.get("channel"),
+        duration_sec=duration,
+        thumbnail_url=thumbnail,
+        webpage_url=info.get("webpage_url") or parsed.canonical_url,
+        recommended_format_id=recommended_id,
+        formats=formats,
+        subtitles=subtitles,
+        chapters=chapters,
+        warnings=warnings,
+    )

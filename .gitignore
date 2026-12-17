@@ -1,0 +1,25 @@
+# Python Engine
+engine/.venv/
+engine/__pycache__/
+engine/**/__pycache__/
+engine/.pytest_cache/
+engine/tmp_jobs/
+engine/data/
+*.py[cod]
+.env
+
+# Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/.next-export/
+frontend/out/
+frontend/next-env.d.ts
+*.tsbuildinfo
+
+# Unrelated sibling directory
+voice/
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
