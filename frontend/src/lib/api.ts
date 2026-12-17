@@ -12,8 +12,14 @@ const ENGINE_STORAGE_KEY = "carbon_engine_url";
 
 export function getEngineBase(): string {
   if (typeof window !== "undefined") {
+    const paramEngine = new URLSearchParams(window.location.search).get("engine")?.trim();
+    if (paramEngine && /^https?:\/\//i.test(paramEngine)) {
+      const cleanParam = paramEngine.replace(/\/+$/, "");
+      window.localStorage.setItem(ENGINE_STORAGE_KEY, cleanParam);
+      return cleanParam;
+    }
     const saved = window.localStorage.getItem(ENGINE_STORAGE_KEY)?.trim();
-    if (saved) return saved.replace(/\/+$/, "");
+    if (saved && /^https?:\/\//i.test(saved)) return saved.replace(/\/+$/, "");
   }
   return DEFAULT_ENGINE_BASE.replace(/\/+$/, "");
 }
