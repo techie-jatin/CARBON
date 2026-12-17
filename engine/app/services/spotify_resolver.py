@@ -6,6 +6,8 @@ import asyncio
 import base64
 import json
 import re
+import tempfile
+from pathlib import Path
 from typing import Any, Optional
 
 import httpx
@@ -19,8 +21,10 @@ from app.models.schemas import (
     Platform,
     SpotifyCandidate,
 )
+from app.services.cookie_vault import materialize_temp_cookies
 from app.services.format_normalizer import normalize_formats
 from app.services.url_parser import ParsedURL
+from app.services.ytdlp_extractor import format_friendly_extraction_error, get_platform_ydl_attempts
 
 _NEXT_DATA_RE = re.compile(
     r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL | re.IGNORECASE
@@ -164,16 +168,33 @@ def _search_ytmusic_sync(query: str, limit: int = 5) -> list[dict[str, Any]]:
 
 
 def _extract_yt_audio_formats_sync(video_url: str) -> dict[str, Any]:
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "js_runtimes": settings.js_runtimes_config(),
-        "remote_components": ["ejs:github"],
-    }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(video_url, download=False)
-        return ydl.sanitize_info(info) if info else {}
+    with tempfile.TemporaryDirectory(prefix="sp_ck_") as tmp_ck:
+        cookie_file = materialize_temp_cookies(Path(tmp_ck))
+        first_err: Optional[Exception] = None
+        for extra_opts in get_platform_ydl_attempts(Platform.YOUTUBE, extra_base={"noplaylist": True}):
+            opts = {
+                "quiet": True,
+                "no_warnings": True,
+                "js_runtimes": settings.js_runtimes_config(),
+                "remote_components": ["ejs:github"],
+                **extra_opts,
+            }
+            if cookie_file and cookie_file.exists():
+                opts["cookiefile"] = str(cookie_file)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(video_url, download=False)
+                    if info:
+                        return ydl.sanitize_info(info)
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+                continue
+        if first_err:
+            raise SpotifyResolutionError(
+                format_friendly_extraction_error(Platform.YOUTUBE, str(first_err))
+            ) from first_err
+    return {}
 
 
 async def find_spotify_track_candidates(

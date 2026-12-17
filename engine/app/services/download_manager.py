@@ -36,7 +36,11 @@ from app.services.cache import manifest_cache
 from app.services.cookie_vault import materialize_temp_cookies
 from app.services.spotify_resolver import find_spotify_track_candidates, resolve_spotify_manifest
 from app.services.url_parser import analyze_and_canonicalize_url
-from app.services.ytdlp_extractor import extract_with_ytdlp
+from app.services.ytdlp_extractor import (
+    extract_with_ytdlp,
+    format_friendly_extraction_error,
+    get_platform_ydl_attempts,
+)
 from app.utils.sanitize import sanitize_filename
 
 
@@ -235,11 +239,13 @@ class DownloadManager:
                     self._finalize_ready(job_id, out_path, verified=True)
                     return
 
-                # Execute yt-dlp + FFmpeg pipeline
+                # Execute yt-dlp + FFmpeg pipeline (with platform client & aria2 fallbacks)
+                dl_platform = Platform.YOUTUBE if manifest.platform == Platform.SPOTIFY else manifest.platform
                 out_path = await self._execute_ytdlp_pipeline(
                     job_id=job_id,
                     job_dir=job_dir,
                     target_url=target_url,
+                    platform=dl_platform,
                     fmt=fmt,
                     req=req,
                     spotify_meta=spotify_meta,
@@ -320,6 +326,7 @@ class DownloadManager:
         job_id: str,
         job_dir: Path,
         target_url: str,
+        platform: Platform,
         fmt: FormatOption,
         req: DownloadRequest,
         spotify_meta: Optional[dict[str, Any]],
@@ -329,7 +336,7 @@ class DownloadManager:
         ffmpeg_bin = settings.find_binary("ffmpeg")
         aria2_bin = settings.find_binary("aria2c")
 
-        def build_ydl_opts(use_aria2: bool) -> dict[str, Any]:
+        def build_ydl_opts(use_aria2: bool, extra_platform_opts: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             postprocessors: list[dict[str, Any]] = []
             pp_args: dict[str, list[str]] = {}
 
@@ -454,10 +461,12 @@ class DownloadManager:
 
             opts["progress_hooks"] = [progress_hook]
             opts["postprocessor_hooks"] = [pp_hook]
+            if extra_platform_opts:
+                opts.update(extra_platform_opts)
             return opts
 
-        def run_sync(use_aria2: bool) -> Path:
-            opts = build_ydl_opts(use_aria2=use_aria2)
+        def run_sync(use_aria2: bool, extra_platform_opts: Optional[dict[str, Any]] = None) -> Path:
+            opts = build_ydl_opts(use_aria2=use_aria2, extra_platform_opts=extra_platform_opts)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(target_url, download=True)
                 if not info:
@@ -479,14 +488,32 @@ class DownloadManager:
                 matching = [p for p in candidates if p.suffix.lstrip(".").lower() == fmt.container.lower()]
                 return matching[0] if matching else max(candidates, key=lambda p: p.stat().st_size)
 
-        try:
-            self._log(job_id, f"Starting download ({fmt.label})...")
-            return await asyncio.to_thread(run_sync, True)
-        except Exception as first_err:
-            if aria2_bin and not req.clip:
-                self._log(job_id, f"aria2c fallback triggered: {first_err}")
-                return await asyncio.to_thread(run_sync, False)
-            raise
+        attempts = get_platform_ydl_attempts(platform)
+        first_err: Optional[Exception] = None
+        self._log(job_id, f"Starting download ({fmt.label})...")
+
+        for idx, extra_opts in enumerate(attempts):
+            try:
+                return await asyncio.to_thread(run_sync, True, extra_opts)
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+                if aria2_bin and not req.clip:
+                    try:
+                        self._log(job_id, f"aria2c fallback triggered: {exc}")
+                        return await asyncio.to_thread(run_sync, False, extra_opts)
+                    except Exception as inner_exc:  # noqa: BLE001
+                        exc = inner_exc
+                if idx + 1 < len(attempts):
+                    self._log(job_id, f"Retrying with fallback client profile ({idx + 2}/{len(attempts)})...")
+                continue
+
+        raise RuntimeError(
+            format_friendly_extraction_error(
+                platform,
+                str(first_err) if first_err else "Download failed.",
+            )
+        )
 
     def _normalize_audio_lufs(self, audio_path: Path, container: str) -> Path:
         ffmpeg_bin = settings.find_binary("ffmpeg") or "ffmpeg"

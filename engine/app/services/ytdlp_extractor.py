@@ -43,6 +43,65 @@ class ExtractionError(RuntimeError):
     """Raised when media metadata cannot be extracted from a supported platform."""
 
 
+def get_platform_ydl_attempts(platform: Platform, extra_base: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    """Return ordered yt-dlp fallback option dicts shared by extraction and download phases."""
+    base = dict(extra_base or {})
+    if platform == Platform.YOUTUBE:
+        return [
+            {**base},
+            {**base, "extractor_args": {"youtube": {"player_client": ["android_sdkless"]}}},
+            {**base, "extractor_args": {"youtube": {"player_client": ["tv_downgraded"]}}},
+            {**base, "extractor_args": {"youtube": {"player_client": ["tv_simply", "android_vr"]}}},
+        ]
+    if platform == Platform.FACEBOOK:
+        return [
+            {**base},
+            {**base, "http_headers": {"User-Agent": _MOBILE_SAFARI_UA}},
+        ]
+    if platform == Platform.INSTAGRAM:
+        return [
+            {**base, "sleep_requests": 1.5},
+            {**base, "http_headers": {"User-Agent": _MOBILE_SAFARI_UA}, "sleep_requests": 2.0},
+        ]
+    if platform == Platform.PINTEREST:
+        return [
+            {**base},
+            {**base, "http_headers": {"User-Agent": _MOBILE_SAFARI_UA}},
+        ]
+    return [base]
+
+
+def format_friendly_extraction_error(platform: Platform, raw_msg: str) -> str:
+    """Translate raw yt-dlp bot/login/parse errors into actionable user-facing messages."""
+    lower_msg = raw_msg.lower()
+    if platform == Platform.INSTAGRAM and (
+        "login" in lower_msg
+        or "404" in lower_msg
+        or "empty" in lower_msg
+        or "checkpoint" in lower_msg
+        or "rate-limit" in lower_msg
+    ):
+        return (
+            "Instagram blocked anonymous extraction for this link. "
+            "Add a secondary account cookies.txt in Engine & Cookies -> Encrypted Cookie Vault to unlock it."
+        )
+    if platform == Platform.FACEBOOK and (
+        "cannot parse" in lower_msg or "login" in lower_msg or "no video formats" in lower_msg
+    ):
+        return (
+            "Facebook blocked or changed formatting for this link. "
+            "Ensure the video is public, or add Facebook cookies.txt in Engine & Cookies -> Encrypted Cookie Vault."
+        )
+    if platform == Platform.YOUTUBE and (
+        "player response" in lower_msg or "sign in" in lower_msg or "bot" in lower_msg
+    ):
+        return (
+            "YouTube blocked extraction on this server IP (player response / bot check). "
+            "Add YouTube cookies.txt in Engine & Cookies -> Encrypted Cookie Vault to unlock it."
+        )
+    return raw_msg
+
+
 def _base_ydl_opts(cookie_file: Optional[Path] = None, extra: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
@@ -195,16 +254,19 @@ async def _pinterest_html_fallback(parsed: ParsedURL) -> Optional[MediaManifest]
         except httpx.HTTPError:
             return None
 
-    body = resp.text
+    body = resp.text.replace("\\/", "/").replace("\\u002F", "/")
     title_match = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', body)
     if not title_match:
         title_match = re.search(r"<title>(.*?)</title>", body, re.DOTALL)
     title = html.unescape(title_match.group(1)).strip()[:140] if title_match else f"Pinterest Pin {parsed.media_id}"
 
     # Look for MP4 streams and original-resolution pinimg assets
-    mp4_matches = re.findall(r'https://v\d*\.pinimg\.com/videos/[^"\'\\]+\.mp4', body)
+    mp4_matches = re.findall(r'https://v\d*\.pinimg\.com/videos/[^\s"\'\\<>]+\.mp4', body)
+    og_video_match = re.search(r'<meta[^>]+property="og:video(?::url)?"[^>]+content="([^"]+)"', body)
+    if og_video_match:
+        mp4_matches.append(html.unescape(og_video_match.group(1)))
     orig_imgs = re.findall(
-        r'https://i\.pinimg\.com/originals/[A-Za-z0-9/_-]+\.(?:jpg|jpeg|png|webp|gif)',
+        r'https://i\.pinimg\.com/originals/[^\s"\'\\<>]+\.(?:jpg|jpeg|png|webp|gif)',
         body,
         re.IGNORECASE,
     )
@@ -284,6 +346,67 @@ async def _pinterest_html_fallback(parsed: ParsedURL) -> Optional[MediaManifest]
     )
 
 
+async def _facebook_html_fallback(parsed: ParsedURL) -> Optional[MediaManifest]:
+    """Fallback HTML/JSON parser for public Facebook Watch/Reels when yt-dlp fails with parse errors."""
+    headers = {"User-Agent": _DESKTOP_CHROME_UA, "Accept-Language": "en-US,en;q=0.9"}
+    async with httpx.AsyncClient(follow_redirects=True, timeout=12.0, headers=headers) as client:
+        try:
+            resp = await client.get(parsed.canonical_url)
+            if resp.status_code != 200:
+                return None
+        except httpx.HTTPError:
+            return None
+
+    body = resp.text.replace("\\/", "/").replace("\\u002F", "/")
+    hd_urls = re.findall(r'"(?:browser_native_hd_url|playable_url_quality_hd)":"(https:[^"]+)"', body)
+    sd_urls = re.findall(r'"(?:browser_native_sd_url|playable_url)":"(https:[^"]+)"', body)
+    og_video = re.search(r'<meta[^>]+property="og:video(?::url)?"[^>]+content="([^"]+)"', body)
+    if og_video:
+        sd_urls.append(html.unescape(og_video.group(1)))
+
+    title_match = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', body)
+    title = html.unescape(title_match.group(1)).strip()[:140] if title_match else f"Facebook Video {parsed.media_id}"
+    thumb_match = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', body)
+    thumb_url = html.unescape(thumb_match.group(1)) if thumb_match else None
+
+    formats: list[FormatOption] = []
+    seen: set[str] = set()
+    for is_hd, urls in ((True, hd_urls), (False, sd_urls)):
+        for raw_u in urls:
+            clean_u = raw_u.encode("utf-8").decode("unicode_escape").replace("\\/", "/")
+            if clean_u in seen:
+                continue
+            seen.add(clean_u)
+            formats.append(
+                FormatOption(
+                    format_id=f"fb_direct_{'hd' if is_hd else 'sd'}_{len(formats)+1}",
+                    category=FormatCategory.VIDEO_AUDIO,
+                    label="Facebook HD (MP4)" if is_hd else "Facebook SD (MP4)",
+                    sublabel="MP4 · Direct Stream",
+                    container="mp4",
+                    height=720 if is_hd else 480,
+                    direct_url=clean_u,
+                    quality_rank=800 if is_hd else 500,
+                )
+            )
+
+    if not formats:
+        return None
+
+    return MediaManifest(
+        canonical_url=parsed.canonical_url,
+        original_url=parsed.original_url,
+        platform=Platform.FACEBOOK,
+        kind=parsed.kind,
+        media_id=parsed.media_id,
+        title=title or "Facebook Video",
+        thumbnail_url=thumb_url,
+        webpage_url=parsed.canonical_url,
+        recommended_format_id=formats[0].format_id,
+        formats=formats,
+    )
+
+
 async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
     """Extract media metadata and normalized formats for YouTube, Instagram, Facebook, and Pinterest."""
     warnings: list[str] = []
@@ -294,32 +417,14 @@ async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
         first_error: Optional[Exception] = None
         last_error: Optional[Exception] = None
 
-        # Determine client/attempt profiles per platform
-        attempts: list[dict[str, Any]] = []
+        extra_base: dict[str, Any] = {}
         if parsed.platform == Platform.YOUTUBE:
-            extra_flat = (
+            extra_base = (
                 {"extract_flat": "in_playlist", "playlistend": settings.max_playlist_items}
                 if parsed.kind == MediaKind.PLAYLIST
                 else {"noplaylist": True}
             )
-            attempts = [
-                {**extra_flat},
-                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["android_sdkless"]}}},
-                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["tv_downgraded"]}}},
-                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["tv_simply", "android_vr"]}}},
-            ]
-        elif parsed.platform == Platform.FACEBOOK:
-            attempts = [
-                {},
-                {"http_headers": {"User-Agent": _MOBILE_SAFARI_UA}},
-            ]
-        elif parsed.platform == Platform.INSTAGRAM:
-            attempts = [
-                {"sleep_requests": 1.5},
-                {"http_headers": {"User-Agent": _MOBILE_SAFARI_UA}, "sleep_requests": 2.0},
-            ]
-        else:
-            attempts = [{}]
+        attempts = get_platform_ydl_attempts(parsed.platform, extra_base=extra_base)
 
         for extra_opts in attempts:
             try:
@@ -344,22 +449,18 @@ async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
         if pin_manifest is not None:
             return pin_manifest
 
+    # Facebook Watch/Reels HTML fallback
+    if info is None and parsed.platform == Platform.FACEBOOK:
+        fb_manifest = await _facebook_html_fallback(parsed)
+        if fb_manifest is not None:
+            return fb_manifest
+
     if info is None:
         raw_err = first_error or last_error
-        msg = str(raw_err) if raw_err else "Extraction failed."
-        lower_msg = msg.lower()
-        if parsed.platform == Platform.INSTAGRAM and ("login" in lower_msg or "404" in lower_msg or "empty" in lower_msg):
-            msg = (
-                "Instagram blocked anonymous extraction for this link. "
-                "Add a secondary account cookies.txt in Engine & Cookies -> Encrypted Cookie Vault to unlock it."
-            )
-        elif parsed.platform == Platform.YOUTUBE and (
-            "player response" in lower_msg or "sign in" in lower_msg or "bot" in lower_msg
-        ):
-            msg = (
-                "YouTube blocked extraction on this server IP (player response / bot check). "
-                "Add YouTube cookies.txt in Engine & Cookies -> Encrypted Cookie Vault to unlock it."
-            )
+        msg = format_friendly_extraction_error(
+            parsed.platform,
+            str(raw_err) if raw_err else "Extraction failed.",
+        )
         raise ExtractionError(msg)
 
     # Handle Playlists & Carousels (entries present)
