@@ -5,6 +5,7 @@ pydantic-settings>=2.6.0
 httpx>=0.28.0
 yt-dlp[default,curl-cffi]>=2025.1.0
 yt-dlp-ejs
+bgutil-ytdlp-pot-provider
 mutagen>=1.47.0
 cryptography>=44.0.0
 zipstream-ng>=1.8.0

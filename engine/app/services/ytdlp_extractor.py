@@ -291,6 +291,7 @@ async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
     with tempfile.TemporaryDirectory(prefix="ext_ck_") as tmp_ck:
         cookie_file = materialize_temp_cookies(Path(tmp_ck))
         info: Optional[dict[str, Any]] = None
+        first_error: Optional[Exception] = None
         last_error: Optional[Exception] = None
 
         # Determine client/attempt profiles per platform
@@ -303,9 +304,9 @@ async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
             )
             attempts = [
                 {**extra_flat},
-                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["tv_embedded", "web_creator"]}}},
-                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["android_vr"]}}},
-                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["ios", "mweb"]}}},
+                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["android_sdkless"]}}},
+                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["tv_downgraded"]}}},
+                {**extra_flat, "extractor_args": {"youtube": {"player_client": ["tv_simply", "android_vr"]}}},
             ]
         elif parsed.platform == Platform.FACEBOOK:
             attempts = [
@@ -326,6 +327,8 @@ async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
                 info = await asyncio.to_thread(_extract_sync, parsed.canonical_url, opts)
                 break
             except Exception as exc:  # noqa: BLE001
+                if first_error is None:
+                    first_error = exc
                 last_error = exc
                 continue
 
@@ -342,11 +345,20 @@ async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
             return pin_manifest
 
     if info is None:
-        msg = str(last_error) if last_error else "Extraction failed."
-        if parsed.platform == Platform.INSTAGRAM and ("login" in msg.lower() or "404" in msg.lower() or "empty" in msg.lower()):
+        raw_err = first_error or last_error
+        msg = str(raw_err) if raw_err else "Extraction failed."
+        lower_msg = msg.lower()
+        if parsed.platform == Platform.INSTAGRAM and ("login" in lower_msg or "404" in lower_msg or "empty" in lower_msg):
             msg = (
                 "Instagram blocked anonymous extraction for this link. "
-                "Add a secondary account cookies.txt in Advanced -> Session Cookies to unlock it."
+                "Add a secondary account cookies.txt in Engine & Cookies -> Encrypted Cookie Vault to unlock it."
+            )
+        elif parsed.platform == Platform.YOUTUBE and (
+            "player response" in lower_msg or "sign in" in lower_msg or "bot" in lower_msg
+        ):
+            msg = (
+                "YouTube blocked extraction on this server IP (player response / bot check). "
+                "Add YouTube cookies.txt in Engine & Cookies -> Encrypted Cookie Vault to unlock it."
             )
         raise ExtractionError(msg)
 
