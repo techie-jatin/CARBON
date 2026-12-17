@@ -13,6 +13,7 @@ class Platform(str, Enum):
     INSTAGRAM = "instagram"
     FACEBOOK = "facebook"
     SPOTIFY = "spotify"
+    PINTEREST = "pinterest"
     UNKNOWN = "unknown"
 
 
@@ -21,6 +22,7 @@ class MediaKind(str, Enum):
     SHORT = "short"
     REEL = "reel"
     POST = "post"
+    PIN = "pin"
     CAROUSEL = "carousel"
     PLAYLIST = "playlist"
     TRACK = "track"

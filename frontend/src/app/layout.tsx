@@ -15,7 +15,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "CARBON — Universal Media Downloader",
   description:
-    "Analyze and download YouTube, Instagram, Facebook, and Spotify media across all formats and qualities.",
+    "Analyze and download YouTube, Instagram, Facebook, Spotify, and Pinterest media across all formats and qualities.",
 };
 
 export const viewport: Viewport = {

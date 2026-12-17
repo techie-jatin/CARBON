@@ -14,6 +14,11 @@ from app.models.schemas import MediaKind, Platform
 
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"'\]\)]+", re.IGNORECASE)
 _SPOTIFY_URI_RE = re.compile(r"^spotify:(track|album|playlist):([A-Za-z0-9]+)$", re.IGNORECASE)
+_PINTEREST_HOST_RE = re.compile(
+    r"^(?:[a-z0-9-]+\.)?pinterest\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})$",
+    re.IGNORECASE,
+)
+_PINTEREST_PIN_ID_RE = re.compile(r"/pin/(?:[\w-]+--)?(\d+)", re.IGNORECASE)
 
 _ALLOWED_ROOT_DOMAINS: dict[str, Platform] = {
     "youtube.com": Platform.YOUTUBE,
@@ -27,6 +32,7 @@ _ALLOWED_ROOT_DOMAINS: dict[str, Platform] = {
     "spotify.com": Platform.SPOTIFY,
     "spotify.link": Platform.SPOTIFY,
     "spoti.fi": Platform.SPOTIFY,
+    "pin.it": Platform.PINTEREST,
 }
 
 _SHORTENER_HOSTS = {
@@ -35,6 +41,7 @@ _SHORTENER_HOSTS = {
     "spotify.link",
     "spoti.fi",
     "instagr.am",
+    "pin.it",
 }
 
 _TRACKING_PARAMS = {
@@ -46,6 +53,11 @@ _TRACKING_PARAMS = {
     "fbclid",
     "rdid",
     "share_url",
+    "epik",
+    "mt",
+    "sfo",
+    "invite_code",
+    "sender",
     "utm_source",
     "utm_medium",
     "utm_campaign",
@@ -95,6 +107,8 @@ def match_allowed_platform(hostname: str) -> Platform:
     for root, platform in _ALLOWED_ROOT_DOMAINS.items():
         if host == root or host.endswith(f".{root}"):
             return platform
+    if _PINTEREST_HOST_RE.match(host):
+        return Platform.PINTEREST
     return Platform.UNKNOWN
 
 
@@ -135,7 +149,7 @@ def validate_url_security(url: str) -> Platform:
     platform = match_allowed_platform(host)
     if platform == Platform.UNKNOWN:
         raise UnsafeURLError(
-            f"Unsupported domain '{host}'. Supported platforms: YouTube, Instagram, Facebook, Spotify."
+            f"Unsupported domain '{host}'. Supported platforms: YouTube, Instagram, Facebook, Spotify, Pinterest."
         )
 
     assert_public_ip(host)
@@ -263,6 +277,17 @@ def canonicalize_url(url: str) -> ParsedURL:
         kind = kind_map.get(spot_type, MediaKind.TRACK)
         canonical = f"https://open.spotify.com/{spot_type}/{media_id}"
         return ParsedURL(url, canonical, Platform.SPOTIFY, kind, media_id)
+
+    if platform == Platform.PINTEREST:
+        pin_match = _PINTEREST_PIN_ID_RE.search(parsed.path)
+        if pin_match:
+            media_id = pin_match.group(1)
+            canonical = f"https://www.pinterest.com/pin/{media_id}/"
+        else:
+            parts = [p for p in path.split("/") if p]
+            media_id = parts[-1] if parts else "pinterest"
+            canonical = urlunparse(("https", "www.pinterest.com", parsed.path, "", "", ""))
+        return ParsedURL(url, canonical, Platform.PINTEREST, MediaKind.PIN, media_id)
 
     raise UnsafeURLError("Unsupported platform.")
 

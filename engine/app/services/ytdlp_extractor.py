@@ -184,8 +184,108 @@ async def _instagram_embed_fallback(parsed: ParsedURL) -> Optional[MediaManifest
     )
 
 
+async def _pinterest_html_fallback(parsed: ParsedURL) -> Optional[MediaManifest]:
+    """Extract Pinterest high-res original images, GIFs, or video URLs when yt-dlp rejects photo-only pins."""
+    headers = {"User-Agent": _DESKTOP_CHROME_UA, "Accept-Language": "en-US,en;q=0.9"}
+    async with httpx.AsyncClient(follow_redirects=True, timeout=12.0, headers=headers) as client:
+        try:
+            resp = await client.get(parsed.canonical_url)
+            if resp.status_code != 200:
+                return None
+        except httpx.HTTPError:
+            return None
+
+    body = resp.text
+    title_match = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', body)
+    if not title_match:
+        title_match = re.search(r"<title>(.*?)</title>", body, re.DOTALL)
+    title = html.unescape(title_match.group(1)).strip()[:140] if title_match else f"Pinterest Pin {parsed.media_id}"
+
+    # Look for MP4 streams and original-resolution pinimg assets
+    mp4_matches = re.findall(r'https://v\d*\.pinimg\.com/videos/[^"\'\\]+\.mp4', body)
+    orig_imgs = re.findall(
+        r'https://i\.pinimg\.com/originals/[A-Za-z0-9/_-]+\.(?:jpg|jpeg|png|webp|gif)',
+        body,
+        re.IGNORECASE,
+    )
+    og_img_match = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', body)
+
+    formats: list[FormatOption] = []
+    seen_urls: set[str] = set()
+    thumb_url: Optional[str] = None
+
+    for idx, vurl in enumerate(mp4_matches, start=1):
+        if vurl in seen_urls:
+            continue
+        seen_urls.add(vurl)
+        formats.append(
+            FormatOption(
+                format_id=f"pin_mp4_{idx}",
+                category=FormatCategory.VIDEO_AUDIO,
+                label=f"Pinterest Video ({idx})" if len(mp4_matches) > 1 else "Pinterest Video (HD)",
+                sublabel="MP4 · Direct Stream",
+                container="mp4",
+                direct_url=vurl,
+                quality_rank=900 - idx,
+            )
+        )
+
+    for idx, iurl in enumerate(orig_imgs, start=1):
+        if iurl in seen_urls:
+            continue
+        seen_urls.add(iurl)
+        if thumb_url is None:
+            thumb_url = iurl
+        ext = iurl.rsplit(".", 1)[-1].lower()
+        formats.append(
+            FormatOption(
+                format_id=f"pin_orig_{idx}",
+                category=FormatCategory.ASSET,
+                label=f"Original Pin ({ext.upper()})" if idx == 1 else f"Pin Asset {idx} ({ext.upper()})",
+                sublabel=f"{ext.upper()} · Full Original Resolution",
+                container=ext,
+                direct_url=iurl,
+                quality_rank=700 - idx,
+            )
+        )
+
+    if not formats and og_img_match:
+        og_img = html.unescape(og_img_match.group(1))
+        thumb_url = og_img
+        ext = og_img.rsplit(".", 1)[-1].split("?")[0].lower()
+        if ext not in {"jpg", "jpeg", "png", "webp", "gif"}:
+            ext = "jpg"
+        formats.append(
+            FormatOption(
+                format_id="pin_og_img",
+                category=FormatCategory.ASSET,
+                label=f"Pin Image ({ext.upper()})",
+                sublabel=f"{ext.upper()} · Direct Image",
+                container=ext,
+                direct_url=og_img,
+                quality_rank=600,
+            )
+        )
+
+    if not formats:
+        return None
+
+    return MediaManifest(
+        canonical_url=parsed.canonical_url,
+        original_url=parsed.original_url,
+        platform=Platform.PINTEREST,
+        kind=MediaKind.PIN,
+        media_id=parsed.media_id,
+        title=title or f"Pinterest Pin {parsed.media_id}",
+        thumbnail_url=thumb_url or (og_img_match.group(1) if og_img_match else None),
+        webpage_url=parsed.canonical_url,
+        recommended_format_id=formats[0].format_id,
+        formats=formats,
+    )
+
+
 async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
-    """Extract media metadata and normalized formats for YouTube, Instagram, and Facebook."""
+    """Extract media metadata and normalized formats for YouTube, Instagram, Facebook, and Pinterest."""
     warnings: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="ext_ck_") as tmp_ck:
@@ -234,6 +334,12 @@ async def extract_with_ytdlp(parsed: ParsedURL) -> MediaManifest:
         fallback_manifest = await _instagram_embed_fallback(parsed)
         if fallback_manifest is not None:
             return fallback_manifest
+
+    # Pinterest photo/GIF/video HTML fallback
+    if info is None and parsed.platform == Platform.PINTEREST:
+        pin_manifest = await _pinterest_html_fallback(parsed)
+        if pin_manifest is not None:
+            return pin_manifest
 
     if info is None:
         msg = str(last_error) if last_error else "Extraction failed."

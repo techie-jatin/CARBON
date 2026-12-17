@@ -23,7 +23,15 @@ export function FormatSelector({
   disabled,
 }: FormatSelectorProps) {
   const hasVideoAudio = formats.some((f) => f.category === "video_audio");
-  const defaultTab: TabKey = hasVideoAudio ? "video_audio" : "audio_only";
+  const hasAudioOnly = formats.some((f) => f.category === "audio_only");
+  const hasVideoOnly = formats.some((f) => f.category === "video_only");
+  const defaultTab: TabKey = hasVideoAudio
+    ? "video_audio"
+    : hasAudioOnly
+      ? "audio_only"
+      : hasVideoOnly
+        ? "video_only"
+        : "assets";
   const [activeTab, setActiveTab] = useState<TabKey>(defaultTab);
 
   const grouped: Record<TabKey, FormatOption[]> = {

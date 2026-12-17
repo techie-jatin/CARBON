@@ -226,7 +226,7 @@ export default function HomePage() {
                 Paste a link. Get every quality.
               </h1>
               <p className="text-xs sm:text-sm text-[#666666]">
-                Automatic detection & high-speed extraction for YouTube, Instagram, Facebook, and Spotify.
+                Automatic detection & high-speed extraction for YouTube, Instagram, Facebook, Spotify, and Pinterest.
               </p>
             </div>
           )}
@@ -234,7 +234,7 @@ export default function HomePage() {
           <UrlInputBar
             value={inputText}
             onChange={setInputText}
-            onAnalyze={() => handleAnalyze()}
+            onAnalyze={(override) => handleAnalyze(override)}
             loading={analyzing}
           />
         </div>

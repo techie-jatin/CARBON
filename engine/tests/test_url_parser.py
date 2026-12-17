@@ -52,6 +52,15 @@ def test_canonicalize_instagram_and_facebook_and_spotify():
     assert sp.kind == MediaKind.TRACK
     assert sp.canonical_url == "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"
 
+    pin = canonicalize_url("https://in.pinterest.com/pin/aesthetic-art--987654321012345/?epik=track123")
+    assert pin.platform == Platform.PINTEREST
+    assert pin.kind == MediaKind.PIN
+    assert pin.media_id == "987654321012345"
+    assert pin.canonical_url == "https://www.pinterest.com/pin/987654321012345/"
+
+    pinit = canonicalize_url("https://pin.it/3AbCdEf")
+    assert pinit.platform == Platform.PINTEREST
+
 
 def test_ssrf_blocks_disallowed_and_localhost():
     with pytest.raises(UnsafeURLError):

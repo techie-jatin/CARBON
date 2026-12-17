@@ -1,6 +1,6 @@
 # CARBON — Universal Media Analyzer & Download Engine
 
-Minimalist pure-black (`#000000`) media analyzer and download suite for **YouTube**, **Instagram**, **Facebook**, and **Spotify**.
+Minimalist pure-black (`#000000`) media analyzer and download suite for **YouTube**, **Instagram**, **Facebook**, **Spotify**, and **Pinterest**.
 
 ## Architecture
 - `frontend/` — Next.js 15 + TypeScript + Tailwind CSS v4 (supports static export for GitHub Pages)

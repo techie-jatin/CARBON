@@ -226,9 +226,12 @@ class DownloadManager:
                 if fmt is None:
                     raise RuntimeError(f"Format '{req.format_id}' is not available for this link.")
 
-                # Direct Asset download (Thumbnail or Instagram Photo Slide)
-                if fmt.category == FormatCategory.ASSET and fmt.direct_url:
+                # Direct Asset or fallback-extracted direct stream (Thumbnail, IG photo/video, Pinterest pin)
+                if fmt.direct_url and (fmt.category == FormatCategory.ASSET or not fmt.source_format_spec):
                     out_path = await self._download_direct_asset(job_id, job_dir, fmt.direct_url, target_title, fmt.container)
+                    verified = await asyncio.to_thread(self._verify_with_ffprobe, out_path, fmt.category)
+                    if not verified:
+                        raise RuntimeError("Downloaded file failed ffprobe integrity check.")
                     self._finalize_ready(job_id, out_path, verified=True)
                     return
 

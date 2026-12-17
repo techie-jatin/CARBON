@@ -42,6 +42,10 @@ export function detectPlatform(url: string): { platform: Platform; label: string
     if (lower.includes("/album/")) return { platform: "spotify", label: "Spotify", hint: "Album" };
     return { platform: "spotify", label: "Spotify", hint: "Track" };
   }
+  if (lower.includes("pinterest.") || lower.includes("pin.it")) {
+    if (lower.includes("pin.it")) return { platform: "pinterest", label: "Pinterest", hint: "Short Link" };
+    return { platform: "pinterest", label: "Pinterest", hint: "Pin" };
+  }
   return { platform: "unknown", label: "Unsupported", hint: "" };
 }
 

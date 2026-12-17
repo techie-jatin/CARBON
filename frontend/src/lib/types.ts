@@ -1,10 +1,11 @@
-export type Platform = "youtube" | "instagram" | "facebook" | "spotify" | "unknown";
+export type Platform = "youtube" | "instagram" | "facebook" | "spotify" | "pinterest" | "unknown";
 
 export type MediaKind =
   | "video"
   | "short"
   | "reel"
   | "post"
+  | "pin"
   | "carousel"
   | "playlist"
   | "track"

@@ -6,7 +6,7 @@ import { analyzeInputLinks } from "@/lib/platformDetect";
 interface UrlInputBarProps {
   value: string;
   onChange: (value: string) => void;
-  onAnalyze: () => void;
+  onAnalyze: (overrideText?: string) => void;
   loading: boolean;
 }
 
@@ -19,14 +19,33 @@ export function UrlInputBar({
   const detected = analyzeInputLinks(value);
   const isMultiline = value.includes("\n") || detected.count > 1;
 
+  const triggerIfValidSupported = (text: string) => {
+    const info = analyzeInputLinks(text);
+    if (info.count > 0 && info.platform !== "unknown" && !loading) {
+      onAnalyze(text);
+    }
+  };
+
   const handlePasteClipboard = async () => {
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
         onChange(text);
+        triggerIfValidSupported(text);
       }
     } catch {
       // Clipboard permission denied; user can paste manually
+    }
+  };
+
+  const handleDirectPaste = (e: React.ClipboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData?.getData("text");
+    if (!pasted) return;
+    // If replacing an empty field or pasting full URL(s), auto-check and analyze immediately
+    if (!value.trim() || /^https?:\/\//i.test(pasted.trim()) || pasted.trim().toLowerCase().startsWith("spotify:")) {
+      e.preventDefault();
+      onChange(pasted);
+      triggerIfValidSupported(pasted);
     }
   };
 
@@ -49,9 +68,10 @@ export function UrlInputBar({
                 rows={3}
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
+                onPaste={handleDirectPaste}
                 onKeyDown={handleKeyDown}
                 aria-label="Media links input"
-                placeholder="Paste one or multiple YouTube, Instagram, Facebook, or Spotify links..."
+                placeholder="Paste one or multiple YouTube, Instagram, Facebook, Spotify, or Pinterest links..."
                 className="w-full resize-none bg-transparent text-base lg:text-sm text-white placeholder-[#555555] outline-none font-mono leading-relaxed"
                 spellCheck={false}
               />
@@ -60,9 +80,10 @@ export function UrlInputBar({
                 type="text"
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
+                onPaste={handleDirectPaste}
                 onKeyDown={handleKeyDown}
                 aria-label="Media link input"
-                placeholder="Paste a YouTube, Instagram, Facebook, or Spotify link..."
+                placeholder="Paste a YouTube, Instagram, Facebook, Spotify, or Pinterest link..."
                 className="w-full bg-transparent text-base lg:text-sm text-white placeholder-[#555555] outline-none min-h-[36px]"
                 spellCheck={false}
               />
@@ -93,7 +114,7 @@ export function UrlInputBar({
 
             <button
               type="button"
-              onClick={onAnalyze}
+              onClick={() => onAnalyze()}
               disabled={loading || detected.count === 0}
               className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-lg bg-white px-4 min-h-[44px] sm:min-h-[36px] text-xs sm:text-sm font-medium text-black hover:bg-[#E5E5E5] disabled:bg-[#1A1A1A] disabled:text-[#555555] active:scale-[0.98] transition-all cursor-pointer disabled:cursor-not-allowed"
             >
@@ -125,11 +146,13 @@ export function UrlInputBar({
                 )}
               </>
             ) : (
-              <span className="leading-snug">Supports YouTube · Instagram · Facebook · Spotify</span>
+              <span className="leading-snug">
+                Supports YouTube · Instagram · Facebook · Spotify · Pinterest
+              </span>
             )}
           </div>
           <span className="hidden sm:inline font-mono text-[#555555] shrink-0">
-            Paste multiple lines for batch queue
+            Auto-checks on paste
           </span>
         </div>
       </div>
