@@ -7,6 +7,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import carbonLogo from "@/assets/carbon-dioxide.png";
 import { AdvancedDrawer } from "@/components/AdvancedDrawer";
 import { CollectionList } from "@/components/CollectionList";
 import { FormatSelector } from "@/components/FormatSelector";
@@ -192,7 +193,11 @@ export default function HomePage() {
           className={`mx-auto flex ${containerWidth} items-center justify-between pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 h-14 transition-[max-width] duration-200`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="h-2 w-2 rounded-full bg-white shrink-0" />
+            <img
+              src={carbonLogo.src}
+              alt="CARBON logo"
+              className="h-6 w-6 object-contain invert shrink-0"
+            />
             <span className="text-xs font-semibold tracking-[0.18em] uppercase text-white">
               CARBON
             </span>
