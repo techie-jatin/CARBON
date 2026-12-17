@@ -135,7 +135,12 @@ async def _instagram_embed_fallback(parsed: ParsedURL) -> Optional[MediaManifest
     embed_url = f"{parsed.canonical_url.rstrip('/')}/embed/captioned/"
     headers = {"User-Agent": _DESKTOP_CHROME_UA, "Accept-Language": "en-US,en;q=0.9"}
 
-    async with httpx.AsyncClient(follow_redirects=True, timeout=12.0, headers=headers) as client:
+    async with httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=12.0,
+        headers=headers,
+        proxy=settings.proxy_url or None,
+    ) as client:
         try:
             resp = await client.get(embed_url)
             if resp.status_code != 200:
@@ -246,7 +251,12 @@ async def _instagram_embed_fallback(parsed: ParsedURL) -> Optional[MediaManifest
 async def _pinterest_html_fallback(parsed: ParsedURL) -> Optional[MediaManifest]:
     """Extract Pinterest high-res original images, GIFs, or video URLs when yt-dlp rejects photo-only pins."""
     headers = {"User-Agent": _DESKTOP_CHROME_UA, "Accept-Language": "en-US,en;q=0.9"}
-    async with httpx.AsyncClient(follow_redirects=True, timeout=12.0, headers=headers) as client:
+    async with httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=12.0,
+        headers=headers,
+        proxy=settings.proxy_url or None,
+    ) as client:
         try:
             resp = await client.get(parsed.canonical_url)
             if resp.status_code != 200:
@@ -349,7 +359,12 @@ async def _pinterest_html_fallback(parsed: ParsedURL) -> Optional[MediaManifest]
 async def _facebook_html_fallback(parsed: ParsedURL) -> Optional[MediaManifest]:
     """Fallback HTML/JSON parser for public Facebook Watch/Reels when yt-dlp fails with parse errors."""
     headers = {"User-Agent": _DESKTOP_CHROME_UA, "Accept-Language": "en-US,en;q=0.9"}
-    async with httpx.AsyncClient(follow_redirects=True, timeout=12.0, headers=headers) as client:
+    async with httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=12.0,
+        headers=headers,
+        proxy=settings.proxy_url or None,
+    ) as client:
         try:
             resp = await client.get(parsed.canonical_url)
             if resp.status_code != 200:

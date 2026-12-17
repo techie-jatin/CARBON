@@ -181,6 +181,12 @@ export function SystemModal({ open, onClose }: SystemModalProps) {
                     {health.active_workers}/{health.max_concurrent_jobs}
                   </div>
                 </div>
+                <div className="min-w-0 flex items-center justify-between rounded-lg border border-[#191919] bg-black px-3 py-2">
+                  <span className="text-[#888888] truncate">proxy</span>
+                  <span className={health.proxy_configured ? "text-white" : "text-[#777777]"}>
+                    {health.proxy_configured ? "ACTIVE" : "DIRECT"}
+                  </span>
+                </div>
                 {Object.entries(health.binaries).map(([bin, ok]) => (
                   <div
                     key={bin}

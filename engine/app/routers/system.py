@@ -41,6 +41,7 @@ async def system_health() -> dict:
         "max_concurrent_jobs": settings.max_concurrent_jobs,
         "free_disk_gb": round(free_bytes / (1024**3), 2),
         "cookies_configured": has_cookies(),
+        "proxy_configured": bool(settings.proxy_url),
     }
 
 

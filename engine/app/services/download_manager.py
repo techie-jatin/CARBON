@@ -313,7 +313,11 @@ class DownloadManager:
         self._log(job_id, "Fetching high-resolution asset...")
         safe_name = f"{sanitize_filename(title)}.{ext}"
         out_path = job_dir / safe_name
-        async with httpx.AsyncClient(follow_redirects=True, timeout=25.0) as client:
+        async with httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=25.0,
+            proxy=settings.proxy_url or None,
+        ) as client:
             resp = await client.get(url)
             resp.raise_for_status()
             out_path.write_bytes(resp.content)
@@ -365,8 +369,8 @@ class DownloadManager:
             if ffmpeg_bin:
                 opts["ffmpeg_location"] = str(Path(ffmpeg_bin).parent)
 
-            # Use aria2c when available and not section-clipping
-            if use_aria2 and aria2_bin and not req.clip:
+            # Use aria2c when available, not section-clipping, and no proxy (native handles SOCKS/auth proxies cleanly)
+            if use_aria2 and aria2_bin and not req.clip and not settings.proxy_url:
                 opts["external_downloader"] = aria2_bin
                 opts["external_downloader_args"] = {
                     "default": ["-x", "8", "-s", "8", "-k", "1M", "--summary-interval=1"]

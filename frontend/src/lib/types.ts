@@ -160,4 +160,5 @@ export interface SystemHealth {
   max_concurrent_jobs: number;
   free_disk_gb: number;
   cookies_configured: boolean;
+  proxy_configured?: boolean;
 }

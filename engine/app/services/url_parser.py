@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 import httpx
 
+from app.config import settings
 from app.models.schemas import MediaKind, Platform
 
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"'\]\)]+", re.IGNORECASE)
@@ -172,7 +173,12 @@ async def resolve_redirects_safely(url: str, max_hops: int = 5) -> str:
         )
     }
 
-    async with httpx.AsyncClient(follow_redirects=False, timeout=8.0, headers=headers) as client:
+    async with httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=8.0,
+        headers=headers,
+        proxy=settings.proxy_url or None,
+    ) as client:
         for _ in range(max_hops):
             validate_url_security(current)
             try:

@@ -155,13 +155,15 @@ def score_youtube_candidate(
 
 
 def _search_ytmusic_sync(query: str, limit: int = 5) -> list[dict[str, Any]]:
-    opts = {
+    opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "extract_flat": True,
         "js_runtimes": settings.js_runtimes_config(),
         "remote_components": ["ejs:github"],
     }
+    if settings.proxy_url:
+        opts["proxy"] = settings.proxy_url
     with yt_dlp.YoutubeDL(opts) as ydl:
         res = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
         return list(res.get("entries") or []) if res else []
@@ -172,13 +174,15 @@ def _extract_yt_audio_formats_sync(video_url: str) -> dict[str, Any]:
         cookie_file = materialize_temp_cookies(Path(tmp_ck))
         first_err: Optional[Exception] = None
         for extra_opts in get_platform_ydl_attempts(Platform.YOUTUBE, extra_base={"noplaylist": True}):
-            opts = {
+            opts: dict[str, Any] = {
                 "quiet": True,
                 "no_warnings": True,
                 "js_runtimes": settings.js_runtimes_config(),
                 "remote_components": ["ejs:github"],
                 **extra_opts,
             }
+            if settings.proxy_url:
+                opts["proxy"] = settings.proxy_url
             if cookie_file and cookie_file.exists():
                 opts["cookiefile"] = str(cookie_file)
             try:
